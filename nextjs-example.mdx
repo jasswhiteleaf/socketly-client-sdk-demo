@@ -1,0 +1,609 @@
+# Next.js Integration Guide
+
+Complete guide for integrating Socketly into your Next.js 13+ application using the App Router.
+
+## Installation
+
+First, install the required dependencies:
+
+```bash
+npm install @socketly/client-sdk socket.io-client
+```
+
+## Environment Variables
+
+Create a `.env.local` file in your Next.js project:
+
+```env
+NEXT_PUBLIC_SOCKET_URL=http://localhost:5005
+NEXT_PUBLIC_APP_KEY=your-app-key-here
+```
+
+## Basic Setup
+
+### 1. Create a Socket Context
+
+Create `lib/socket-context.tsx`:
+
+```tsx
+'use client';
+
+import { createContext, useContext, useEffect, useState, ReactNode } from 'react';
+import { GlobalSocketClient } from '@socketly/client-sdk';
+
+interface SocketContextValue {
+  client: GlobalSocketClient | null;
+  isConnected: boolean;
+  error: string | null;
+}
+
+const SocketContext = createContext<SocketContextValue>({
+  client: null,
+  isConnected: false,
+  error: null,
+});
+
+export function useSocket() {
+  const context = useContext(SocketContext);
+  if (!context) {
+    throw new Error('useSocket must be used within SocketProvider');
+  }
+  return context;
+}
+
+interface SocketProviderProps {
+  children: ReactNode;
+  userId: string;
+  metadata?: Record<string, any>;
+}
+
+export function SocketProvider({ children, userId, metadata }: SocketProviderProps) {
+  const [client, setClient] = useState<GlobalSocketClient | null>(null);
+  const [isConnected, setIsConnected] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!userId) return;
+
+    const socketClient = new GlobalSocketClient({
+      serverUrl: process.env.NEXT_PUBLIC_SOCKET_URL!,
+      appKey: process.env.NEXT_PUBLIC_APP_KEY!,
+      userId,
+      metadata,
+      debug: process.env.NODE_ENV === 'development',
+    });
+
+    socketClient.on('connect', (data) => {
+      console.log('✅ Connected to Socketly:', data);
+      setIsConnected(true);
+      setError(null);
+    });
+
+    socketClient.on('disconnect', (reason) => {
+      console.log('❌ Disconnected:', reason);
+      setIsConnected(false);
+    });
+
+    socketClient.on('error', (data) => {
+      console.error('⚠️ Socket error:', data);
+      setError(data.error);
+    });
+
+    setClient(socketClient);
+
+    return () => {
+      console.log('🧹 Cleaning up socket connection');
+      socketClient.disconnect();
+    };
+  }, [userId, metadata]);
+
+  return (
+    <SocketContext.Provider value={{ client, isConnected, error }}>
+      {children}
+    </SocketContext.Provider>
+  );
+}
+```
+
+### 2. Wrap Your App with the Provider
+
+In your `app/layout.tsx`:
+
+```tsx
+import { SocketProvider } from '@/lib/socket-context';
+import { auth } from '@clerk/nextjs'; // Or your auth solution
+
+export default async function RootLayout({ children }) {
+  const { userId } = auth();
+
+  return (
+    <html>
+      <body>
+        {userId ? (
+          <SocketProvider userId={userId}>
+            {children}
+          </SocketProvider>
+        ) : (
+          children
+        )}
+      </body>
+    </html>
+  );
+}
+```
+
+## Use Cases
+
+### Example 1: Real-Time Notifications
+
+Create `app/notifications/page.tsx`:
+
+```tsx
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useSocket } from '@/lib/socket-context';
+
+interface Notification {
+  id: string;
+  title: string;
+  message: string;
+  timestamp: number;
+}
+
+export default function NotificationsPage() {
+  const { client, isConnected } = useSocket();
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+
+  useEffect(() => {
+    if (!client || !isConnected) return;
+
+    // Join personal notification channel
+    client.joinChannel('notifications');
+
+    // Listen for new notifications
+    client.on('notification', (data) => {
+      const newNotif: Notification = {
+        id: Date.now().toString(),
+        title: data.payload.title,
+        message: data.payload.message,
+        timestamp: data.timestamp,
+      };
+      setNotifications((prev) => [newNotif, ...prev]);
+    });
+
+    // Cleanup
+    return () => {
+      client.off('notification');
+      client.leaveChannel('notifications');
+    };
+  }, [client, isConnected]);
+
+  return (
+    <div className="p-6">
+      <h1 className="text-2xl font-bold mb-4">Notifications</h1>
+      {!isConnected && (
+        <div className="bg-yellow-100 p-4 rounded mb-4">
+          Connecting to real-time server...
+        </div>
+      )}
+      <div className="space-y-4">
+        {notifications.length === 0 ? (
+          <p className="text-gray-500">No notifications yet</p>
+        ) : (
+          notifications.map((notif) => (
+            <div key={notif.id} className="bg-white shadow rounded p-4">
+              <h3 className="font-semibold">{notif.title}</h3>
+              <p className="text-gray-600">{notif.message}</p>
+              <p className="text-xs text-gray-400 mt-2">
+                {new Date(notif.timestamp).toLocaleString()}
+              </p>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+```
+
+### Example 2: Real-Time Chat
+
+Create `app/chat/page.tsx`:
+
+```tsx
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useSocket } from '@/lib/socket-context';
+
+interface Message {
+  id: string;
+  text: string;
+  userId: string;
+  timestamp: number;
+}
+
+export default function ChatPage() {
+  const { client, isConnected } = useSocket();
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [inputValue, setInputValue] = useState('');
+  const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!client || !isConnected) return;
+
+    // Join chat room
+    client.joinChannel('chat-room');
+
+    // Listen for messages
+    client.on('message', (data) => {
+      const newMessage: Message = {
+        id: Date.now().toString(),
+        text: data.payload.text,
+        userId: data.userId,
+        timestamp: data.timestamp,
+      };
+      setMessages((prev) => [...prev, newMessage]);
+    });
+
+    // Listen for member events
+    client.on('channel:member-joined', (data) => {
+      setOnlineUsers((prev) => new Set([...prev, data.userId]));
+    });
+
+    client.on('channel:member-left', (data) => {
+      setOnlineUsers((prev) => {
+        const newSet = new Set(prev);
+        newSet.delete(data.userId);
+        return newSet;
+      });
+    });
+
+    return () => {
+      client.off('message');
+      client.off('channel:member-joined');
+      client.off('channel:member-left');
+      client.leaveChannel('chat-room');
+    };
+  }, [client, isConnected]);
+
+  const sendMessage = () => {
+    if (!client || !inputValue.trim()) return;
+
+    client.sendToChannel('chat-room', 'message', {
+      text: inputValue,
+      timestamp: Date.now(),
+    });
+    setInputValue('');
+  };
+
+  return (
+    <div className="flex h-screen flex-col p-4">
+      <div className="mb-4 flex items-center justify-between">
+        <h1 className="text-2xl font-bold">Chat Room</h1>
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2">
+            <div
+              className={`h-3 w-3 rounded-full ${
+                isConnected ? 'bg-green-500' : 'bg-red-500'
+              }`}
+            />
+            <span className="text-sm">
+              {isConnected ? 'Connected' : 'Disconnected'}
+            </span>
+          </div>
+          <div className="text-sm text-gray-600">{onlineUsers.size} online</div>
+        </div>
+      </div>
+
+      <div className="mb-4 flex-1 overflow-y-auto rounded-lg bg-gray-50 p-4">
+        {messages.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-gray-400">
+            No messages yet. Start chatting!
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {messages.map((message) => (
+              <div
+                key={message.id}
+                className={`flex ${
+                  message.userId === client?.getConnectionStatus().userId
+                    ? 'justify-end'
+                    : 'justify-start'
+                }`}
+              >
+                <div
+                  className={`max-w-xs rounded-lg p-3 ${
+                    message.userId === client?.getConnectionStatus().userId
+                      ? 'bg-blue-500 text-white'
+                      : 'bg-white text-gray-800 shadow'
+                  }`}
+                >
+                  <p className="text-sm">{message.text}</p>
+                  <p className="mt-1 text-xs opacity-70">
+                    {new Date(message.timestamp).toLocaleTimeString()}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="flex gap-2">
+        <input
+          type="text"
+          value={inputValue}
+          onChange={(e) => setInputValue(e.target.value)}
+          onKeyPress={(e) => e.key === 'Enter' && sendMessage()}
+          placeholder="Type a message..."
+          className="flex-1 rounded-lg border px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          disabled={!isConnected}
+        />
+        <button
+          onClick={sendMessage}
+          disabled={!isConnected || !inputValue.trim()}
+          className="rounded-lg bg-blue-500 px-6 py-2 text-white hover:bg-blue-600 disabled:cursor-not-allowed disabled:bg-gray-300"
+        >
+          Send
+        </button>
+      </div>
+    </div>
+  );
+}
+```
+
+### Example 3: User Presence Tracking
+
+Create a custom hook `lib/hooks/use-presence.ts`:
+
+```tsx
+'use client';
+
+import { useEffect, useState } from 'react';
+import { useSocket } from '@/lib/socket-context';
+
+export function usePresence(channelName: string) {
+  const { client, isConnected } = useSocket();
+  const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!client || !isConnected) return;
+
+    client.joinChannel(channelName);
+
+    client.on('user:online', (data) => {
+      setOnlineUsers((prev) => new Set([...prev, data.userId]));
+    });
+
+    client.on('user:offline', (data) => {
+      setOnlineUsers((prev) => {
+        const newSet = new Set(prev);
+        newSet.delete(data.userId);
+        return newSet;
+      });
+    });
+
+    client.on('channel:member-joined', (data) => {
+      setOnlineUsers((prev) => new Set([...prev, data.userId]));
+    });
+
+    client.on('channel:member-left', (data) => {
+      setOnlineUsers((prev) => {
+        const newSet = new Set(prev);
+        newSet.delete(data.userId);
+        return newSet;
+      });
+    });
+
+    return () => {
+      client.off('user:online');
+      client.off('user:offline');
+      client.off('channel:member-joined');
+      client.off('channel:member-left');
+      client.leaveChannel(channelName);
+    };
+  }, [client, isConnected, channelName]);
+
+  return { onlineUsers, isConnected };
+}
+```
+
+Use it in your component:
+
+```tsx
+'use client';
+
+import { usePresence } from '@/lib/hooks/use-presence';
+
+export default function PresencePage() {
+  const { onlineUsers, isConnected } = usePresence('workspace-123');
+
+  return (
+    <div className="p-6">
+      <h2 className="text-xl font-bold mb-4">Online Users</h2>
+      {!isConnected && <p>Connecting...</p>}
+      <div className="flex flex-wrap gap-2">
+        {Array.from(onlineUsers).map((userId) => (
+          <span
+            key={userId}
+            className="rounded-full bg-green-100 px-3 py-1 text-sm text-green-800"
+          >
+            {userId}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+```
+
+## Best Practices
+
+### 1. Always Clean Up Event Listeners
+
+```tsx
+useEffect(() => {
+  if (!client) return;
+
+  const handleMessage = (data) => {
+    console.log('Message:', data);
+  };
+
+  client.on('message', handleMessage);
+
+  return () => {
+    client.off('message', handleMessage); // Important!
+  };
+}, [client]);
+```
+
+### 2. Handle Connection States
+
+```tsx
+if (!isConnected) {
+  return <div>Connecting to real-time server...</div>;
+}
+
+if (error) {
+  return <div>Error: {error}</div>;
+}
+```
+
+### 3. Use TypeScript for Type Safety
+
+```tsx
+interface ChatMessage {
+  id: string;
+  text: string;
+  userId: string;
+  timestamp: number;
+}
+
+client.on('message', (data: any) => {
+  const message: ChatMessage = {
+    id: Date.now().toString(),
+    text: data.payload.text,
+    userId: data.userId,
+    timestamp: data.timestamp,
+  };
+  // ...
+});
+```
+
+### 4. Implement Reconnection Logic
+
+The SDK handles auto-reconnection, but you can add UI feedback:
+
+```tsx
+const [reconnecting, setReconnecting] = useState(false);
+
+useEffect(() => {
+  if (!client) return;
+
+  client.on('disconnect', () => {
+    setReconnecting(true);
+  });
+
+  client.on('connect', () => {
+    setReconnecting(false);
+  });
+}, [client]);
+
+if (reconnecting) {
+  return <div>Reconnecting...</div>;
+}
+```
+
+## Advanced Features
+
+### Server-Side Event Emission
+
+You can emit events from your Next.js API routes:
+
+```tsx
+// app/api/notify/route.ts
+import { NextRequest } from 'next/server';
+
+export async function POST(request: NextRequest) {
+  const { userId, message } = await request.json();
+
+  await fetch(`${process.env.SOCKET_URL}/api/socket/emit-to-user`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': process.env.GLOBAL_API_KEY!,
+    },
+    body: JSON.stringify({
+      appKey: process.env.APP_KEY,
+      userId,
+      event: 'notification',
+      payload: { message },
+    }),
+  });
+
+  return Response.json({ success: true });
+}
+```
+
+### Broadcast to All Users
+
+```tsx
+// app/api/broadcast/route.ts
+export async function POST(request: NextRequest) {
+  const { message } = await request.json();
+
+  await fetch(`${process.env.SOCKET_URL}/api/socket/broadcast`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': process.env.GLOBAL_API_KEY!,
+    },
+    body: JSON.stringify({
+      appKey: process.env.APP_KEY,
+      event: 'announcement',
+      payload: { message },
+    }),
+  });
+
+  return Response.json({ success: true });
+}
+```
+
+## Troubleshooting
+
+### Connection Issues
+
+If you're having connection issues:
+
+1. Check environment variables are set correctly
+2. Verify the backend server is running
+3. Check CORS settings in backend allow your origin
+4. Enable debug mode: `debug: true` in client config
+
+### Events Not Firing
+
+1. Make sure you've joined the channel before listening for events
+2. Check that event names match exactly
+3. Verify the backend is emitting events to the correct channel
+
+### Memory Leaks
+
+Always clean up event listeners in the return function of `useEffect`:
+
+```tsx
+useEffect(() => {
+  client.on('message', handleMessage);
+  return () => {
+    client.off('message', handleMessage); // Clean up!
+  };
+}, [client]);
+```
+
+## Next Steps
+
+- Explore [API Reference](../README.md#api-reference)
+- See [React Example](./react-example.mdx) for React-only apps
+- Check out [Advanced Patterns](../README.md#advanced-usage)
+

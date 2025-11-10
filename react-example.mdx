@@ -1,0 +1,764 @@
+# React Integration Guide
+
+Complete guide for integrating Socketly into your React application (Create React App, Vite, or any React setup).
+
+## Installation
+
+Install the required dependencies:
+
+```bash
+npm install @socketly/client-sdk socket.io-client
+```
+
+## Environment Variables
+
+### Vite
+
+Create `.env`:
+
+```env
+VITE_SOCKET_URL=http://localhost:5005
+VITE_APP_KEY=your-app-key-here
+```
+
+### Create React App
+
+Create `.env`:
+
+```env
+REACT_APP_SOCKET_URL=http://localhost:5005
+REACT_APP_APP_KEY=your-app-key-here
+```
+
+## Quick Start
+
+### Basic Hook Implementation
+
+Create `hooks/useSocketly.ts`:
+
+```tsx
+import { useEffect, useState } from 'react';
+import { GlobalSocketClient } from '@socketly/client-sdk';
+
+interface UseSocketlyConfig {
+  serverUrl: string;
+  appKey: string;
+  userId: string;
+  metadata?: Record<string, any>;
+}
+
+export function useSocketly(config: UseSocketlyConfig) {
+  const [client, setClient] = useState<GlobalSocketClient | null>(null);
+  const [isConnected, setIsConnected] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const socketClient = new GlobalSocketClient({
+      ...config,
+      debug: process.env.NODE_ENV === 'development',
+    });
+
+    socketClient.on('connect', (data) => {
+      console.log('✅ Connected:', data);
+      setIsConnected(true);
+      setError(null);
+    });
+
+    socketClient.on('disconnect', (reason) => {
+      console.log('❌ Disconnected:', reason);
+      setIsConnected(false);
+    });
+
+    socketClient.on('error', (data) => {
+      console.error('⚠️ Error:', data);
+      setError(data.error);
+    });
+
+    setClient(socketClient);
+
+    return () => {
+      socketClient.disconnect();
+    };
+  }, [config.serverUrl, config.appKey, config.userId]);
+
+  return { client, isConnected, error };
+}
+```
+
+### Usage in Component
+
+```tsx
+import { useSocketly } from './hooks/useSocketly';
+
+function App() {
+  const { client, isConnected, error } = useSocketly({
+    // For Vite
+    serverUrl: import.meta.env.VITE_SOCKET_URL,
+    appKey: import.meta.env.VITE_APP_KEY,
+    // For CRA
+    // serverUrl: process.env.REACT_APP_SOCKET_URL!,
+    // appKey: process.env.REACT_APP_APP_KEY!,
+    userId: 'user-123',
+    metadata: { name: 'John Doe' },
+  });
+
+  if (error) {
+    return <div>Error: {error}</div>;
+  }
+
+  if (!isConnected) {
+    return <div>Connecting...</div>;
+  }
+
+  return (
+    <div>
+      <h1>Connected to Socketly!</h1>
+      {/* Your app content */}
+    </div>
+  );
+}
+```
+
+## Examples
+
+### Example 1: Real-Time Notifications
+
+```tsx
+import { useEffect, useState } from 'react';
+import { useSocketly } from './hooks/useSocketly';
+
+interface Notification {
+  id: string;
+  title: string;
+  message: string;
+  timestamp: number;
+}
+
+function NotificationPanel() {
+  const { client, isConnected } = useSocketly({
+    serverUrl: import.meta.env.VITE_SOCKET_URL,
+    appKey: import.meta.env.VITE_APP_KEY,
+    userId: 'user-123',
+  });
+
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+
+  useEffect(() => {
+    if (!client || !isConnected) return;
+
+    // Join notification channel
+    client.joinChannel('notifications');
+
+    // Listen for new notifications
+    const handleNotification = (data: any) => {
+      const newNotif: Notification = {
+        id: Date.now().toString(),
+        title: data.payload.title,
+        message: data.payload.message,
+        timestamp: data.timestamp,
+      };
+      setNotifications((prev) => [newNotif, ...prev]);
+
+      // Show browser notification
+      if (Notification.permission === 'granted') {
+        new Notification(newNotif.title, {
+          body: newNotif.message,
+        });
+      }
+    };
+
+    client.on('notification', handleNotification);
+
+    // Cleanup
+    return () => {
+      client.off('notification', handleNotification);
+      client.leaveChannel('notifications');
+    };
+  }, [client, isConnected]);
+
+  // Request notification permission
+  useEffect(() => {
+    if (Notification.permission === 'default') {
+      Notification.requestPermission();
+    }
+  }, []);
+
+  return (
+    <div className="notification-panel">
+      <h2>Notifications ({notifications.length})</h2>
+      {notifications.length === 0 ? (
+        <p>No notifications yet</p>
+      ) : (
+        <ul>
+          {notifications.map((notif) => (
+            <li key={notif.id}>
+              <strong>{notif.title}</strong>
+              <p>{notif.message}</p>
+              <small>{new Date(notif.timestamp).toLocaleString()}</small>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+```
+
+### Example 2: Live Updates
+
+```tsx
+import { useEffect, useState } from 'react';
+import { useSocketly } from './hooks/useSocketly';
+
+interface Activity {
+  id: string;
+  userId: string;
+  action: string;
+  timestamp: number;
+}
+
+function ActivityFeed() {
+  const { client, isConnected } = useSocketly({
+    serverUrl: import.meta.env.VITE_SOCKET_URL,
+    appKey: import.meta.env.VITE_APP_KEY,
+    userId: 'user-123',
+  });
+
+  const [activities, setActivities] = useState<Activity[]>([]);
+
+  useEffect(() => {
+    if (!client || !isConnected) return;
+
+    client.joinChannel('activity-feed');
+
+    const handleActivity = (data: any) => {
+      const newActivity: Activity = {
+        id: Date.now().toString(),
+        userId: data.userId,
+        action: data.payload.action,
+        timestamp: data.timestamp,
+      };
+      setActivities((prev) => [newActivity, ...prev].slice(0, 50)); // Keep last 50
+    };
+
+    client.on('activity', handleActivity);
+
+    return () => {
+      client.off('activity', handleActivity);
+      client.leaveChannel('activity-feed');
+    };
+  }, [client, isConnected]);
+
+  return (
+    <div className="activity-feed">
+      <h2>Live Activity Feed</h2>
+      {!isConnected && <p>Loading...</p>}
+      <ul>
+        {activities.map((activity) => (
+          <li key={activity.id}>
+            <strong>{activity.userId}</strong> {activity.action}
+            <small> - {new Date(activity.timestamp).toLocaleTimeString()}</small>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+```
+
+### Example 3: Collaborative Editing
+
+```tsx
+import { useEffect, useState } from 'react';
+import { useSocketly } from './hooks/useSocketly';
+
+interface Cursor {
+  userId: string;
+  x: number;
+  y: number;
+  color: string;
+}
+
+function CollaborativeCanvas() {
+  const { client, isConnected } = useSocketly({
+    serverUrl: import.meta.env.VITE_SOCKET_URL,
+    appKey: import.meta.env.VITE_APP_KEY,
+    userId: 'user-' + Math.random().toString(36).substr(2, 9),
+  });
+
+  const [cursors, setCursors] = useState<Map<string, Cursor>>(new Map());
+
+  useEffect(() => {
+    if (!client || !isConnected) return;
+
+    client.joinChannel('canvas-room');
+
+    // Listen for cursor movements
+    client.on('cursor-move', (data) => {
+      setCursors((prev) => {
+        const newCursors = new Map(prev);
+        newCursors.set(data.userId, {
+          userId: data.userId,
+          x: data.payload.x,
+          y: data.payload.y,
+          color: data.payload.color || '#000',
+        });
+        return newCursors;
+      });
+    });
+
+    // Remove cursor when user leaves
+    client.on('channel:member-left', (data) => {
+      setCursors((prev) => {
+        const newCursors = new Map(prev);
+        newCursors.delete(data.userId);
+        return newCursors;
+      });
+    });
+
+    return () => {
+      client.off('cursor-move');
+      client.off('channel:member-left');
+      client.leaveChannel('canvas-room');
+    };
+  }, [client, isConnected]);
+
+  const handleMouseMove = (e: React.MouseEvent) => {
+    if (!client || !isConnected) return;
+
+    client.sendToChannel('canvas-room', 'cursor-move', {
+      x: e.clientX,
+      y: e.clientY,
+      color: '#3b82f6',
+    });
+  };
+
+  return (
+    <div
+      onMouseMove={handleMouseMove}
+      style={{ width: '100vw', height: '100vh', position: 'relative' }}
+    >
+      {Array.from(cursors.values()).map((cursor) => (
+        <div
+          key={cursor.userId}
+          style={{
+            position: 'absolute',
+            left: cursor.x,
+            top: cursor.y,
+            width: 20,
+            height: 20,
+            borderRadius: '50%',
+            backgroundColor: cursor.color,
+            pointerEvents: 'none',
+            transform: 'translate(-50%, -50%)',
+          }}
+        >
+          <span
+            style={{
+              position: 'absolute',
+              top: 25,
+              left: 0,
+              whiteSpace: 'nowrap',
+              fontSize: 12,
+              color: cursor.color,
+            }}
+          >
+            {cursor.userId}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+```
+
+## Advanced Hooks
+
+### useChannel Hook
+
+Create a reusable hook for channel management:
+
+```tsx
+import { useEffect } from 'react';
+import { GlobalSocketClient } from '@socketly/client-sdk';
+
+export function useChannel(
+  client: GlobalSocketClient | null,
+  channelName: string,
+  isConnected: boolean
+) {
+  useEffect(() => {
+    if (!client || !isConnected || !channelName) return;
+
+    console.log(`📢 Joining channel: ${channelName}`);
+    client.joinChannel(channelName);
+
+    return () => {
+      console.log(`👋 Leaving channel: ${channelName}`);
+      client.leaveChannel(channelName);
+    };
+  }, [client, channelName, isConnected]);
+}
+```
+
+Usage:
+
+```tsx
+function MyComponent() {
+  const { client, isConnected } = useSocketly({ /* ... */ });
+  
+  useChannel(client, 'chat-room', isConnected);
+
+  // Your component logic
+}
+```
+
+### useEvent Hook
+
+Type-safe event listener hook:
+
+```tsx
+import { useEffect } from 'react';
+import { GlobalSocketClient } from '@socketly/client-sdk';
+
+export function useEvent<T = any>(
+  client: GlobalSocketClient | null,
+  eventName: string,
+  handler: (data: T) => void
+) {
+  useEffect(() => {
+    if (!client) return;
+
+    console.log(`👂 Listening for: ${eventName}`);
+    client.on(eventName, handler);
+
+    return () => {
+      console.log(`🔇 Stopped listening: ${eventName}`);
+      client.off(eventName, handler);
+    };
+  }, [client, eventName, handler]);
+}
+```
+
+Usage:
+
+```tsx
+function MyComponent() {
+  const { client } = useSocketly({ /* ... */ });
+
+  useEvent(client, 'message', (data) => {
+    console.log('New message:', data);
+  });
+
+  useEvent(client, 'notification', (data) => {
+    console.log('New notification:', data);
+  });
+}
+```
+
+### usePresence Hook
+
+Track online users in a channel:
+
+```tsx
+import { useEffect, useState } from 'react';
+import { GlobalSocketClient } from '@socketly/client-sdk';
+
+export function usePresence(
+  client: GlobalSocketClient | null,
+  channelName: string,
+  isConnected: boolean
+) {
+  const [onlineUsers, setOnlineUsers] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!client || !isConnected) return;
+
+    client.joinChannel(channelName);
+
+    const handleMemberJoined = (data: any) => {
+      setOnlineUsers((prev) => new Set([...prev, data.userId]));
+    };
+
+    const handleMemberLeft = (data: any) => {
+      setOnlineUsers((prev) => {
+        const newSet = new Set(prev);
+        newSet.delete(data.userId);
+        return newSet;
+      });
+    };
+
+    client.on('channel:member-joined', handleMemberJoined);
+    client.on('channel:member-left', handleMemberLeft);
+
+    return () => {
+      client.off('channel:member-joined', handleMemberJoined);
+      client.off('channel:member-left', handleMemberLeft);
+      client.leaveChannel(channelName);
+    };
+  }, [client, channelName, isConnected]);
+
+  return { onlineUsers };
+}
+```
+
+Usage:
+
+```tsx
+function PresenceIndicator() {
+  const { client, isConnected } = useSocketly({ /* ... */ });
+  const { onlineUsers } = usePresence(client, 'workspace-123', isConnected);
+
+  return <div>Online: {onlineUsers.size} users</div>;
+}
+```
+
+## Context Provider Pattern
+
+For larger applications, use a Context Provider:
+
+```tsx
+// SocketContext.tsx
+import { createContext, useContext, ReactNode } from 'react';
+import { useSocketly } from './hooks/useSocketly';
+import { GlobalSocketClient } from '@socketly/client-sdk';
+
+interface SocketContextValue {
+  client: GlobalSocketClient | null;
+  isConnected: boolean;
+  error: string | null;
+}
+
+const SocketContext = createContext<SocketContextValue | undefined>(undefined);
+
+export function SocketProvider({ children }: { children: ReactNode }) {
+  const socketState = useSocketly({
+    serverUrl: import.meta.env.VITE_SOCKET_URL,
+    appKey: import.meta.env.VITE_APP_KEY,
+    userId: 'user-' + Math.random().toString(36).substr(2, 9),
+  });
+
+  return (
+    <SocketContext.Provider value={socketState}>
+      {children}
+    </SocketContext.Provider>
+  );
+}
+
+export function useSocket() {
+  const context = useContext(SocketContext);
+  if (!context) {
+    throw new Error('useSocket must be used within SocketProvider');
+  }
+  return context;
+}
+```
+
+Wrap your app:
+
+```tsx
+// main.tsx or App.tsx
+import { SocketProvider } from './SocketContext';
+
+function App() {
+  return (
+    <SocketProvider>
+      <YourApp />
+    </SocketProvider>
+  );
+}
+```
+
+Use in components:
+
+```tsx
+import { useSocket } from './SocketContext';
+
+function MyComponent() {
+  const { client, isConnected } = useSocket();
+  
+  // Use client and isConnected
+}
+```
+
+## Best Practices
+
+### 1. Memoize Event Handlers
+
+```tsx
+import { useCallback } from 'react';
+
+function MyComponent() {
+  const { client } = useSocketly({ /* ... */ });
+
+  const handleMessage = useCallback((data: any) => {
+    console.log('Message:', data);
+  }, []);
+
+  useEffect(() => {
+    if (!client) return;
+    client.on('message', handleMessage);
+    return () => {
+      client.off('message', handleMessage);
+    };
+  }, [client, handleMessage]);
+}
+```
+
+### 2. Handle Loading States
+
+```tsx
+function MyComponent() {
+  const { client, isConnected, error } = useSocketly({ /* ... */ });
+
+  if (error) {
+    return <div className="error">Error: {error}</div>;
+  }
+
+  if (!isConnected) {
+    return <div className="loading">Connecting...</div>;
+  }
+
+  return <div>Connected!</div>;
+}
+```
+
+### 3. Debounce Frequent Events
+
+```tsx
+import { useEffect, useState } from 'react';
+import { debounce } from 'lodash'; // or implement your own
+
+function MyComponent() {
+  const { client, isConnected } = useSocketly({ /* ... */ });
+
+  const sendTypingIndicator = debounce(() => {
+    client?.sendToChannel('chat', 'typing', { userId: 'me' });
+  }, 500);
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    sendTypingIndicator();
+  };
+
+  return <input onChange={handleInputChange} />;
+}
+```
+
+### 4. Clean Up Subscriptions
+
+Always clean up in the `useEffect` return function:
+
+```tsx
+useEffect(() => {
+  if (!client) return;
+
+  const handler = (data: any) => { /* ... */ };
+  
+  client.on('event', handler);
+  client.joinChannel('channel');
+
+  return () => {
+    client.off('event', handler);
+    client.leaveChannel('channel');
+  };
+}, [client]);
+```
+
+## Troubleshooting
+
+### Issue: Hook Dependencies Warning
+
+If you get exhaustive-deps warnings:
+
+```tsx
+// ❌ Bad - causes infinite loop
+useEffect(() => {
+  const config = { serverUrl: '...', appKey: '...', userId: '...' };
+  // config is recreated on every render
+}, [config]);
+
+// ✅ Good - stable dependencies
+const userId = 'user-123';
+useEffect(() => {
+  // Use userId directly
+}, [userId]);
+```
+
+### Issue: Events Not Firing
+
+Make sure to:
+1. Join the channel before listening for events
+2. Clean up listeners properly
+3. Check event names match exactly
+
+### Issue: Memory Leaks
+
+Always return a cleanup function:
+
+```tsx
+useEffect(() => {
+  client?.on('event', handler);
+  return () => client?.off('event', handler); // Required!
+}, [client]);
+```
+
+## Testing
+
+### Mock Client for Tests
+
+```tsx
+// __mocks__/socketClient.ts
+export class MockSocketClient {
+  private handlers: Map<string, Function[]> = new Map();
+
+  on(event: string, handler: Function) {
+    if (!this.handlers.has(event)) {
+      this.handlers.set(event, []);
+    }
+    this.handlers.get(event)!.push(handler);
+  }
+
+  off(event: string, handler: Function) {
+    const handlers = this.handlers.get(event);
+    if (handlers) {
+      const index = handlers.indexOf(handler);
+      if (index > -1) handlers.splice(index, 1);
+    }
+  }
+
+  emit(event: string, data: any) {
+    const handlers = this.handlers.get(event);
+    handlers?.forEach(handler => handler(data));
+  }
+
+  // Implement other methods...
+}
+```
+
+### Test Example
+
+```tsx
+import { render, screen } from '@testing-library/react';
+import { MockSocketClient } from './__mocks__/socketClient';
+
+test('displays notifications', () => {
+  const mockClient = new MockSocketClient();
+  
+  render(<NotificationPanel client={mockClient} />);
+  
+  // Emit a test notification
+  mockClient.emit('notification', {
+    payload: { title: 'Test', message: 'Hello' },
+    timestamp: Date.now(),
+  });
+  
+  expect(screen.getByText('Test')).toBeInTheDocument();
+});
+```
+
+## Next Steps
+
+- Check out [Next.js Example](./nextjs-example.mdx) for Next.js-specific patterns
+- See [API Reference](../README.md#api-reference) for complete API docs
+- Explore [Advanced Usage](../README.md#advanced-usage) for production patterns
+
